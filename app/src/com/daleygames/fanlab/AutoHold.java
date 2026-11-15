@@ -332,6 +332,8 @@ public final class AutoHold {
     /** Far under the target, degrees C: a cold start, where a warming LED is no reason to keep the fan up. */
     static final double COLD_UNDER_C = 6.0;
     static final long COLD_STEP_MS = 2000L;
+    /** The most fan while warming up from cold: where the owner starts to hear it. */
+    static final int COLD_QUIET_DUTY = 35;
 
     /** The speed a mode last settled at, from any session; 0 if never. */
     public int lastKnownFor(boolean driveOn, int rgblevel) {
@@ -717,16 +719,24 @@ public final class AutoHold {
         // rule both refuse to lower it: on 15 Nov 2026 it sat at 38 % for four minutes. Go straight
         // down to the speed this mode last settled at, and no lower, so there is nothing to climb
         // back from when the LED arrives.
+        // Never above COLD_QUIET_DUTY while the LED is still far from its target: a speed learned in a
+        // warmer room would otherwise be held, loud, through the whole warm-up. The climb, if the mode
+        // needs more, comes when the LED arrives. Nothing learned: the floor, as the original Auto did.
         if (warmStart) {
-            int known = validLevel(level) ? lastKnown[driveOn ? 1 : 0][level] : 0;
-            if (known > 0 && err < -COLD_UNDER_C && (int) duty > Math.max(floor, known)) {
+            // The raw reading too: a wake seconds after switching off reads cold for a moment, until
+            // the LED's own heat is back, and the smoothed reading would carry that for half a minute.
+            if (err < -COLD_UNDER_C && celsius - targetC < -COLD_UNDER_C) {
+                int known = validLevel(level) ? lastKnown[driveOn ? 1 : 0][level] : 0;
+                int to = Math.max(floor, known > 0 ? Math.min(known, COLD_QUIET_DUTY) : floor);
                 catchingUp = false;
-                wait = COLD_STEP_MS;
-            } else if (known > 0 && err < -COLD_UNDER_C) {
-                // There: hold it while the LED warms up to its band.
+                // Down to it quickly; there, hold it while the LED warms up to its band.
+                wait = (int) duty > to ? COLD_STEP_MS : 0L;
+            } else if (err < -COLD_UNDER_C) {
+                // The reading is already near the target and the smoothed one has not caught up: hold
+                // still until it has, rather than hand over to rules that read it as far under.
                 catchingUp = false;
                 wait = 0L;
-            } else if (err >= -COLD_UNDER_C) {
+            } else {
                 warmStart = false;
             }
         }

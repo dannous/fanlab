@@ -141,6 +141,11 @@ if (-not $SkipTests) {
                   '-sourcepath', $SrcDir) + $scoreSrc)
     & $Java -cp $TestBuild Scorecard
     if ($LASTEXITCODE -ne 0) { Fail 'scorecard: louder than the original Auto' }
+
+    # Every way a power-on happens, on every setting: quiet from cold, no hunting, LED in bounds.
+    Step 'power-on check'
+    & $Java -cp $TestBuild PowerOnCheck
+    if ($LASTEXITCODE -ne 0) { Fail 'power-on check failed' }
 }
 
 function Ensure-DebugKeystore {

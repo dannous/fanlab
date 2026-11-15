@@ -144,7 +144,11 @@ public final class FanLimit {
         boolean wasLifted = lifted;
         if (!coolingFine && (degC - targetC >= LIFT_OVER_C || (trim >= maxTrim && over >= LIFT_SPENT_OVER_C))) {
             lifted = true;
-        } else if (lifted && over < RELEASE_OVER_C && (trim < maxTrim || over < 0.0)) {
+        } else if (lifted && over < RELEASE_OVER_C && (trim < maxTrim || fanDuty <= limit)) {
+            // With nothing left to dim, the limit comes back only once the fan is back down to it by
+            // itself. Bringing it back as soon as the LED was under its target pulled the fan down to
+            // the limit, the LED warmed past the target again, and it lifted again: 35 to 41 % and
+            // back every few minutes, for as long as it ran.
             lifted = false;
         }
         if (lifted != wasLifted) {
