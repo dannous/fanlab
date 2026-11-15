@@ -132,6 +132,15 @@ if (-not $SkipTests) {
     Write-Host "   $Java -cp $TestBuild FanLabTest" -ForegroundColor DarkGray
     & $Java -cp $TestBuild FanLabTest
     if ($LASTEXITCODE -ne 0) { Fail 'headless tests failed' }
+
+    # The scorecard: the current Smart quiet against the original Auto in everyday situations.
+    # No APK if any situation is louder than the original.
+    Step 'scorecard'
+    $scoreSrc = @(Get-ChildItem (Join-Path $TestDir 'score') -Filter *.java | ForEach-Object FullName)
+    Run $Javac (@('-Xlint:-options', '-encoding', 'UTF-8', '-d', $TestBuild, '-cp', $TestBuild,
+                  '-sourcepath', $SrcDir) + $scoreSrc)
+    & $Java -cp $TestBuild Scorecard
+    if ($LASTEXITCODE -ne 0) { Fail 'scorecard: louder than the original Auto' }
 }
 
 function Ensure-DebugKeystore {
