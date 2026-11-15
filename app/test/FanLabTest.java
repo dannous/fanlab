@@ -4431,7 +4431,43 @@ public final class FanLabTest {
                 "Night to Normal with nothing learned: guided to an estimate of 33 (saw " + upEv + ")");
         eq(upAt45, 33, "and the fan is there within 50 s, while the LED is still under its target");
         check(upMaxTick <= 1, "a point at a time");
-        check(!up.guided(um), "and once there the estimate lets go, so the temperature decides");        eq(seTop, 43, "Presentation to Super Eco: the fan never goes above where it was");
+        check(!up.guided(um), "and once there the estimate lets go, so the temperature decides");        // 15 Nov 2026, 17:03: power-on from cold in Normal. The fan starts at the projector's 55 %,
+        // came down to 38 in 45 s and then sat there four minutes while the LED warmed from 35 C,
+        // 20 C under its target. Knowing Normal last settled at 34, it goes straight there and stays.
+        AutoHold seed = new AutoHold();
+        seed.setDrive(true);
+        seed.resync(34);
+        for (um = 0L; um < 11L * 60000L; um += 1000L) {
+            seed.step(57.85, 58.0, 25, 2, um);
+        }
+        eq(seed.lastKnownFor(true, 2), 34, "Normal's last settled speed is kept");
+        AutoHold cold = new AutoHold();
+        cold.setDrive(true);
+        cold.setDriveLevels(new int[] {0, 65, 85, 95, 45});
+        check(cold.importLearned(seed.exportLearned()), "and survives a restart (" + seed.exportLearned() + ")");
+        eq(cold.lastKnownFor(true, 2), 34, "as 34");
+        cold.resync(55);
+        int coldAt60 = -1, coldLow = 200, coldTop = 0;
+        for (int i = 0; i < 12 * 60; i++) {
+            // The logged warm-up: 27.7 C at power-on, 45.8 at 4.5 min, 56.7 at 16 min.
+            double c = 57.6 - 29.9 * Math.exp(-i / 290.0);
+            int d4 = cold.step(c, 58.0, 25, i < 20 && i >= 18 ? 4 : 2, i * 1000L);
+            coldLow = Math.min(coldLow, d4);
+            coldTop = Math.max(coldTop, d4);
+            if (i == 60) {
+                coldAt60 = d4;
+            }
+        }
+        eq(coldAt60, 34, "cold power-on at 55 %: down to Normal's 34 within a minute, warming or not");
+        eq(coldLow, 34, "and no lower while the LED warms up, so there is nothing to climb back from");
+        eq(coldTop, 55, "and a dimmer mode reported for two seconds on the way does not send the fan up");
+        AutoHold never = new AutoHold();
+        never.resync(55);
+        int nv = 55;
+        for (int i = 0; i < 120; i++) {
+            nv = never.step(57.6 - 29.9 * Math.exp(-i / 290.0), 58.0, 25, 2, i * 1000L);
+        }
+        check(nv <= 32, "with nothing known, a cold start still comes down quickly, to near the measured floor (" + nv + ")");        eq(seTop, 43, "Presentation to Super Eco: the fan never goes above where it was");
         check(!seLifted, "the limit is not lifted while the LED is cooling by itself");
         eq(seTrim, 0, "and the picture is not dimmed for it");
         check(seAt8 <= 33, "and the fan is down near the floor within 8 minutes, not a point a minute (was "

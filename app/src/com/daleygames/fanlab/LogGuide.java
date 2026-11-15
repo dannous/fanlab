@@ -85,8 +85,8 @@ public final class LogGuide {
         s.append("  auto probe B would settle at T, back to C   predicted too warm; fan raised again\n");
         s.append("  auto probe B ran warm, back to C LED passed the target before the check; fan raised again\n");
         s.append("  auto forgot learned speeds       brightness or targets changed, so learning restarted\n");
-        s.append("  smart saved s1,...               what Smart quiet has learned, saved to the app's settings\n");
-        s.append("  smart restored s1,...            that learning loaded at start\n");
+        s.append("  smart saved s2,...               what Smart quiet has learned, saved to the app's settings\n");
+        s.append("  smart restored s2,...            that learning loaded at start\n");
         s.append("  limit N: brightness -K           at the fan limit: picture dimmed K points below the setting\n");
         s.append("  limit N: brightness back to full dimming undone\n");
         s.append("  limit N lifted at T C            LED too warm for the limit; fan allowed above it (safety)\n");
