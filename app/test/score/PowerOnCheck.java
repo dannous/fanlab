@@ -81,11 +81,6 @@ public final class PowerOnCheck {
             this.s = s;
             this.saved = saved;
             hold.setDrive(s.boost);
-            int[] drives = new int[5];
-            for (int lv = 1; lv <= 4; lv++) {
-                drives[lv] = s.drive(lv);
-            }
-            hold.setDriveLevels(drives);
             hold.importLearned(saved);
             hold.resync(handed);
         }

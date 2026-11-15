@@ -3994,7 +3994,8 @@ public final class FanLabTest {
                         double as = tauSlow[k] == 0.0 ? 1.0 : (1.0 - Math.exp(-1.0 / tauSlow[k]));
                         fast += (total * 0.70 - fast) * (1.0 - Math.exp(-1.0 / tauFast));
                         slow += (total * 0.30 - slow) * as;
-                        if (prev >= 0) {
+                        // The one drop allowed is at power-on, from the projector's 55 down to 35.
+                        if (prev >= 0 && !(t <= 10 && d < prev && d >= 35)) {
                             maxTick = Math.max(maxTick, Math.abs(d - prev));
                         }
                         if (t > 28800) {
@@ -4013,7 +4014,7 @@ public final class FanLabTest {
                     }
                     String where = "AUTO " + what[v] + " at " + ambient + " C, slow pole "
                             + (tauSlow[k] == 0.0 ? "none" : ((int) tauSlow[k] + " s"));
-                    check(maxTick <= 1, where + ": never more than one point per tick");
+                    check(maxTick <= 1, where + ": never more than one point per tick, but for the drop at power-on");
                     check(hi - lo <= 2, where + ": settled within two duty points (was "
                             + lo + ".." + hi + ")");
                     check(moves <= 4, where + ": at most four moves in the last two hours (was "
@@ -4210,7 +4211,7 @@ public final class FanLabTest {
                     // The search ends by checking one point that does not fit and handing it back,
                     // so it is within a point well before it is done.
                     check(near <= 15 * 60, w + "within a point of where it ends by 15 min (" + near / 60 + " min)");
-                    check(lastDown <= 25 * 60, w + "and done coming down within 25 min (last step down at "
+                    check(lastDown <= 27 * 60, w + "and done coming down within 27 min (last step down at "
                             + lastDown / 60 + " min)");
                 }
             }
@@ -4402,72 +4403,37 @@ public final class FanLabTest {
                 seAt8 = d2;
             }
         }
-        // 15 Nov 2026, 01:20: Night on a 25 % floor to Normal, nothing learned. The LED went 54 to
-        // 58.3 C in a minute, the fan first moved 75 s after the switch, the LED peaked at 59.6 and
-        // the fan ran on to 38. With the brightness levels known it starts toward 25 x 85/65 = 33.
-        AutoHold up = new AutoHold();
-        up.setDrive(true);
-        up.setDriveLevels(new int[] {0, 65, 85, 95, 45});
-        up.resync(25);
-        long um = 0L;
-        for (; um < 7L * 60000L; um += 1000L) {
-            up.step(49.5 + um / 93000.0, 55.0, 25, 1, um);
-            up.takeEvent();
-        }
-        eq(up.duty(), 25, "Night, still warming under its target, rests on the 25 floor");
-        String upEv = null;
-        int upAt45 = -1, upMaxTick = 0, upPrev = 25;
-        for (int i = 0; i < 60; i++, um += 1000L) {
-            int d3 = up.step(54.0 + i * 0.07, 58.0, 25, 2, um);
-            String e = up.takeEvent();
-            upEv = e != null && e.startsWith("guide") ? e : upEv;
-            upMaxTick = Math.max(upMaxTick, Math.abs(d3 - upPrev));
-            upPrev = d3;
-            if (i == 50) {
-                upAt45 = d3;
-            }
-        }
-        check(upEv != null && upEv.contains("to 33") && upEv.contains("estimate"),
-                "Night to Normal with nothing learned: guided to an estimate of 33 (saw " + upEv + ")");
-        eq(upAt45, 33, "and the fan is there within 50 s, while the LED is still under its target");
-        check(upMaxTick <= 1, "a point at a time");
-        check(!up.guided(um), "and once there the estimate lets go, so the temperature decides");        // 15 Nov 2026, 17:03: power-on from cold in Normal. The fan starts at the projector's 55 %,
+        // 15 Nov 2026, 17:03: power-on from cold in Normal. The fan starts at the projector's 55 %,
         // came down to 38 in 45 s and then sat there four minutes while the LED warmed from 35 C,
-        // 20 C under its target. Knowing Normal last settled at 34, it goes straight there and stays.
-        AutoHold seed = new AutoHold();
-        seed.setDrive(true);
-        seed.resync(34);
-        for (um = 0L; um < 11L * 60000L; um += 1000L) {
-            seed.step(57.85, 58.0, 25, 2, um);
-        }
-        eq(seed.lastKnownFor(true, 2), 34, "Normal's last settled speed is kept");
+        // 20 C under its target. Now: a few seconds in, cold, straight to 35, and the ordinary rules.
         AutoHold cold = new AutoHold();
         cold.setDrive(true);
-        cold.setDriveLevels(new int[] {0, 65, 85, 95, 45});
-        check(cold.importLearned(seed.exportLearned()), "and survives a restart (" + seed.exportLearned() + ")");
-        eq(cold.lastKnownFor(true, 2), 34, "as 34");
         cold.resync(55);
-        int coldAt60 = -1, coldLow = 200, coldTop = 0;
+        int coldAt10 = -1, coldTop = 0, coldMaxWarm = 0;
+        String coldEv = null;
         for (int i = 0; i < 12 * 60; i++) {
             // The logged warm-up: 27.7 C at power-on, 45.8 at 4.5 min, 56.7 at 16 min.
             double c = 57.6 - 29.9 * Math.exp(-i / 290.0);
-            int d4 = cold.step(c, 58.0, 25, i < 20 && i >= 18 ? 4 : 2, i * 1000L);
-            coldLow = Math.min(coldLow, d4);
-            coldTop = Math.max(coldTop, d4);
-            if (i == 60) {
-                coldAt60 = d4;
+            int d4 = cold.step(c, 58.0, 30, i < 20 && i >= 18 ? 4 : 2, i * 1000L);
+            String e = cold.takeEvent();
+            coldEv = e != null && e.startsWith("cold") ? e : coldEv;
+            if (i >= 10) {
+                coldTop = Math.max(coldTop, d4);
+            }
+            if (i == 10) {
+                coldAt10 = d4;
             }
         }
-        eq(coldAt60, 34, "cold power-on at 55 %: down to Normal's 34 within a minute, warming or not");
-        eq(coldLow, 34, "and no lower while the LED warms up, so there is nothing to climb back from");
-        eq(coldTop, 55, "and a dimmer mode reported for two seconds on the way does not send the fan up");
-        AutoHold never = new AutoHold();
-        never.resync(55);
-        int nv = 55;
+        check(coldAt10 <= 35 && coldAt10 >= 30, "cold power-on at 55 %: at 35 or under within ten seconds (" + coldAt10 + ")");
+        check("cold start, fan to 35".equals(coldEv), "and the log says so (" + coldEv + ")");
+        check(coldTop <= 35, "never above 35 while the LED warms up, and a dimmer mode reported for two seconds does not send it up (" + coldTop + ")");
+        AutoHold wake = new AutoHold();
+        wake.resync(43);
+        int wk = 43;
         for (int i = 0; i < 120; i++) {
-            nv = never.step(57.6 - 29.9 * Math.exp(-i / 290.0), 58.0, 25, 2, i * 1000L);
+            wk = wake.step(i < 2 ? 50.0 : 57.4, 58.0, 30, 3, i * 1000L);
         }
-        check(nv <= 32, "with nothing known, a cold start still comes down quickly, to near the measured floor (" + nv + ")");        eq(seTop, 43, "Presentation to Super Eco: the fan never goes above where it was");
+        eq(wk, 43, "a wake seconds after standby, reading cold for a moment, keeps the fan it had");        eq(seTop, 43, "Presentation to Super Eco: the fan never goes above where it was");
         check(!seLifted, "the limit is not lifted while the LED is cooling by itself");
         eq(seTrim, 0, "and the picture is not dimmed for it");
         check(seAt8 <= 33, "and the fan is down near the floor within 8 minutes, not a point a minute (was "

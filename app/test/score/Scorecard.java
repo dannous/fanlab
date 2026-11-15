@@ -94,7 +94,6 @@ public final class Scorecard {
 
         Current() {
             a.setDrive(true);
-            a.setDriveLevels(DRIVE);
         }
 
         public void resync(int d) {
@@ -205,7 +204,8 @@ public final class Scorecard {
             peak = Math.max(peak, duty);
             if (prev >= 0 && duty != prev) {
                 int dir = duty > prev ? 1 : -1;
-                if (lastDir != 0 && dir != lastDir) {
+                // Only where it can be heard: a turn at or under 35 % is not noticed.
+                if (lastDir != 0 && dir != lastDir && Math.max(duty, prev) > NOTICED) {
                     reversals++;
                 }
                 lastDir = dir;
@@ -235,6 +235,10 @@ public final class Scorecard {
         "Presentation -> Normal",
         "3 h film, room 22 -> 26 C",
         "Mode hopping every 10 min",
+        "3 h film, room 26 -> 22 C",
+        "First switch up of the evening",
+        "First switch down of the evening",
+        "3 h Presentation, room 26 -> 22 C",
     };
 
     static final Situation[] SITUATIONS = {
@@ -247,6 +251,13 @@ public final class Scorecard {
         r -> { r.on(NORMAL, 2 * 3600); r.startScoring();
                int[] seq = {PRES, NIGHT, NORMAL, PRES, SUPER_ECO, NORMAL};
                for (int lv : seq) { r.on(lv, 10 * 60); } },
+        r -> { r.room = 26.0; r.on(NORMAL, 3600); r.startScoring(); r.roomDrift(22.0, NORMAL, 3 * 3600); },
+        // The evening before: Normal and Presentation both learned; then a night off.
+        r -> { r.on(NORMAL, 2 * 3600); r.on(PRES, 3600); r.on(NORMAL, 3600); r.off(20 * 3600);
+               r.on(NORMAL, 3600); r.startScoring(); r.on(PRES, 45 * 60); },
+        r -> { r.on(NORMAL, 2 * 3600); r.on(PRES, 3600); r.on(NORMAL, 3600); r.off(20 * 3600);
+               r.on(PRES, 3600); r.startScoring(); r.on(NORMAL, 45 * 60); },
+        r -> { r.room = 26.0; r.on(PRES, 3600); r.startScoring(); r.roomDrift(22.0, PRES, 3 * 3600); r.on(PRES, 3600); },
     };
 
     static String pad(String s, int w) {
@@ -311,7 +322,8 @@ public final class Scorecard {
                     String why = s[0] > base[0] + 1.0 ? "more fan than needed"
                             : s[2] > base[2] + 1 ? "higher peak"
                             : s[3] > base[3] + 0.5 ? "slower to go quiet"
-                            : s[4] > base[4] + 2 ? "more back-and-forth" : null;
+                            // Back-and-forth that buys less fan (probing for a lower speed) is not louder.
+                            : s[4] > base[4] + 2 && s[0] > base[0] - 1.0 ? "more back-and-forth" : null;
                     if (why != null) {
                         b.append("  <- LOUDER than the original: ").append(why);
                         worse++;

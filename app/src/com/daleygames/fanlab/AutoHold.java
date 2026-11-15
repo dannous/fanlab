@@ -50,19 +50,6 @@ public final class AutoHold {
     private double graceTargetC = Double.NaN;
     private double lastTargetC = Double.NaN;
 
-    /** LED drive in force for each brightness mode, by rgblevel 1..4, or null if not told. */
-    private int[] driveLevels;
-    private boolean guideEstimated;
-
-    /** An estimate is taken only from a fan speed unchanged this long, ms, and never asks for more than this many points. */
-    static final long ESTIMATE_HELD_MS = 120000L;
-    static final int ESTIMATE_MAX_UP = 12;
-
-    /** Say what LED drive each brightness mode runs at, so a switch with nothing learned can start from an estimate. */
-    public void setDriveLevels(int[] byRgblevel) {
-        driveLevels = byRgblevel != null && byRgblevel.length >= 5 ? byRgblevel.clone() : null;
-    }
-
     private boolean driveSet;
     private boolean driveIs;
 
@@ -232,8 +219,6 @@ public final class AutoHold {
     private double smoothC = Double.NaN;
     private double slowC = Double.NaN;
 
-    /** Set when handed a duty this controller did not choose; cleared once the fan has come down to where the temperature is heading. */
-    private boolean catchingUp;
     private long lastMs;
     private long steppedMs;
 
@@ -245,8 +230,8 @@ public final class AutoHold {
     public void resync(int currentDuty) {
         duty = FanIo.valid(currentDuty) ? clamp(currentDuty) : FanIo.FAIL_SAFE_DUTY;
         steppedMs = 0L;
-        catchingUp = true;
         warmStart = true;
+        resyncMs = 0L;
     }
 
     public void reset() {
@@ -255,7 +240,6 @@ public final class AutoHold {
         slowC = Double.NaN;
         lastMs = 0L;
         steppedMs = 0L;
-        catchingUp = false;
         // What each mode settled at is kept: it is a fact about the projector, not about this run.
         level = -1;
         pendingLevel = -1;
@@ -282,7 +266,6 @@ public final class AutoHold {
             for (int l = 0; l < 5; l++) {
                 settled[i][l] = 0;
                 settledAtMs[i][l] = 0L;
-                lastKnown[i][l] = 0;
                 rel[i][l] = Double.NaN;
                 worthBy[i][l] = Double.NaN;
             }
@@ -322,23 +305,20 @@ public final class AutoHold {
     }
 
     /**
-     * The speed each mode last settled at, kept for good (unlike {@code settled}, which is trusted
-     * for three hours). It is only a place to start from on a cold start, where being a few
-     * points out costs nothing: the ordinary rules and the probes correct it within minutes.
+     * Power-on. The projector hands the fan over at 55 % (or wherever it was before standby). If
+     * the LED is clearly cold, the fan drops straight to {@link #COLD_START_DUTY}; from there the
+     * ordinary rules take it up or down. On 15 Nov 2026 it was walked down instead, and sat at
+     * 38 % for four minutes while the LED warmed from 35 C.
      */
-    private final int[][] lastKnown = new int[2][5];
     private boolean warmStart;
+    private long resyncMs;
 
     /** Far under the target, degrees C: a cold start, where a warming LED is no reason to keep the fan up. */
     static final double COLD_UNDER_C = 6.0;
-    static final long COLD_STEP_MS = 2000L;
-    /** The most fan while warming up from cold: where the owner starts to hear it. */
-    static final int COLD_QUIET_DUTY = 35;
-
-    /** The speed a mode last settled at, from any session; 0 if never. */
-    public int lastKnownFor(boolean driveOn, int rgblevel) {
-        return validLevel(rgblevel) ? lastKnown[driveOn ? 1 : 0][rgblevel] : 0;
-    }
+    /** Where a cold start drops to: where the owner starts to hear the fan. */
+    static final int COLD_START_DUTY = 35;
+    /** How long after power-on the reading is trusted to say cold, ms: a wake seconds after standby reads cold for a moment. */
+    static final long COLD_LOOK_MS = 5000L;
 
     /** How much of a newly seen gap is taken in: a quarter, so one odd evening does not rewrite it. */
     static final double GAP_LEARN = 0.25;
@@ -400,18 +380,12 @@ public final class AutoHold {
 
     /** Everything kept for good, as one line for storage. */
     public String exportLearned() {
-        StringBuilder sb = new StringBuilder("s2");
+        StringBuilder sb = new StringBuilder("s1");
         for (int i = 0; i < 2; i++) {
             for (int l = 1; l <= 4; l++) {
                 sb.append(',').append(Double.isNaN(rel[i][l]) ? "x" : Sample.fmt1(rel[i][l]));
                 sb.append(',').append(Double.isNaN(worthBy[i][l]) ? "x"
                         : Double.toString(Math.round(worthBy[i][l] * 1000.0) / 1000.0));
-            }
-        }
-        // s2 adds the speed each mode last settled at, after the s1 fields.
-        for (int i = 0; i < 2; i++) {
-            for (int l = 1; l <= 4; l++) {
-                sb.append(',').append(lastKnown[i][l]);
             }
         }
         return sb.toString();
@@ -424,22 +398,10 @@ public final class AutoHold {
                 return false;
             }
             String[] p = s.split(",");
+            // s2 (1.9.4) added a speed per mode after the s1 fields; it is no longer used.
             boolean v2 = p.length == 25 && "s2".equals(p[0]);
             if (!v2 && !(p.length == 17 && "s1".equals(p[0]))) {
                 return false;
-            }
-            int[][] nk = new int[2][5];
-            if (v2) {
-                int k = 17;
-                for (int i = 0; i < 2; i++) {
-                    for (int l = 1; l <= 4; l++) {
-                        int d = Integer.parseInt(p[k++]);
-                        if (d != 0 && (d < ABS_MIN_DUTY || d > MAX_DUTY)) {
-                            return false;
-                        }
-                        nk[i][l] = d;
-                    }
-                }
             }
             double[][] nr = new double[2][5], nw = new double[2][5];
             int at = 1;
@@ -460,7 +422,6 @@ public final class AutoHold {
                 for (int l = 1; l <= 4; l++) {
                     rel[i][l] = nr[i][l];
                     worthBy[i][l] = nw[i][l];
-                    lastKnown[i][l] = nk[i][l];
                 }
             }
             return true;
@@ -577,8 +538,6 @@ public final class AutoHold {
             } else if (rgblevel != level && nowMs - pendingSinceMs >= FLICK_MS) {
                 int from = level;
                 level = rgblevel;
-                // Taken before the switch resets them: was the fan at a speed this controller chose and held?
-                boolean ownSpeed = !catchingUp && changedMs != 0L && nowMs - changedMs >= ESTIMATE_HELD_MS;
                 // A lower target must not make a warm LED look hot: see SWITCH_GRACE_MS.
                 graceTargetC = Double.isNaN(lastTargetC) ? setTargetC : Math.max(lastTargetC, setTargetC);
                 graceUntilMs = nowMs + SWITCH_GRACE_MS;
@@ -609,27 +568,6 @@ public final class AutoHold {
                         int gap = (int) Math.round(a - b);
                         guideDuty = Math.max(MIN_DUTY, Math.min(MAX_DUTY, fromFresh + gap));
                         how = " (" + levelName(from) + " " + fromFresh + (gap >= 0 ? " +" : " ") + gap + ")";
-                    }
-                }
-                // Nothing learned for either: on a switch to a brighter mode, start from an estimate.
-                // Heat follows the LED drive, so the fan this mode needs is roughly the fan in use
-                // scaled by the two drives. On 15 Nov 2026, Night at 25 % to Normal waited 75 s for
-                // the reading, peaked at 59.6 C and ran the fan up to 38; 25 x 85/65 is 33.
-                guideEstimated = false;
-                // Only from a speed this controller chose and has held: at power-on the fan is wherever
-                // start-up left it, and scaling that (55 x 85/45 is over the maximum) sent the fan
-                // toward 83 % on 15 Nov 2026 the moment the projector settled on Normal. And only
-                // a modest step: an estimate that asks for more than ESTIMATE_MAX_UP is not one.
-                if (guideDuty == 0 && ownSpeed && driveLevels != null && !Double.isNaN(duty)) {
-                    int was = driveLevels[from], now = driveLevels[level];
-                    if (was > 0 && now > was) {
-                        int est = Math.min(MAX_DUTY, (int) Math.round(duty * now / (double) was));
-                        est = Math.min(est, (int) duty + ESTIMATE_MAX_UP);
-                        if (est > (int) duty) {
-                            guideDuty = est;
-                            guideEstimated = true;
-                            how = " (estimate, brightness " + was + " to " + now + ")";
-                        }
                     }
                 }
                 guideUntilMs = guideDuty > 0 ? nowMs + GUIDE_MS : 0L;
@@ -702,58 +640,38 @@ public final class AutoHold {
             wait = 0L;
         }
         boolean quickDown = nowMs < quickDownUntilMs;
-        if (catchingUp || quickDown) {
-            // Where the reading is heading, not where it is. Coming down on the prediction is what
-            // lets this be quick without running past the target; it has its own look-ahead, so the
-            // trend rule above does not hold it.
+        if (quickDown) {
+            // After a switch, come down on where the reading is heading, not where it is: quick,
+            // without running past the target. It has its own look-ahead, so the trend rule above
+            // does not hold it. The chance stays open until the LED has come under.
             double ahead = smoothC + Math.max(0.0, slope) * LOOKAHEAD_S - targetC;
-            if (err >= 0.0 || ahead >= -BAND_C || duty <= floor) {
-                // Not now. After a switch the chance stays open (quickDown) until the LED has come under.
-                catchingUp = false;
-            } else {
+            if (err < 0.0 && ahead < -BAND_C && duty > floor) {
                 wait = ahead < -6.0 ? 3000L : ahead < -3.0 ? 6000L : 12000L;
             }
         }
-        // A cold start. The fan is wherever start-up left it (55 % on this projector) and the LED is
-        // far under its target and climbing, which is exactly when the look-ahead and the trend
-        // rule both refuse to lower it: on 15 Nov 2026 it sat at 38 % for four minutes. Go straight
-        // down to the speed this mode last settled at, and no lower, so there is nothing to climb
-        // back from when the LED arrives.
-        // Never above COLD_QUIET_DUTY while the LED is still far from its target: a speed learned in a
-        // warmer room would otherwise be held, loud, through the whole warm-up. The climb, if the mode
-        // needs more, comes when the LED arrives. Nothing learned: the floor, as the original Auto did.
+        // Power-on: clearly cold, by the reading and its average alike, a few seconds in? Then
+        // straight to COLD_START_DUTY, and the ordinary rules from there.
         if (warmStart) {
-            // The raw reading too: a wake seconds after switching off reads cold for a moment, until
-            // the LED's own heat is back, and the smoothed reading would carry that for half a minute.
-            if (err < -COLD_UNDER_C && celsius - targetC < -COLD_UNDER_C) {
-                int known = validLevel(level) ? lastKnown[driveOn ? 1 : 0][level] : 0;
-                int to = Math.max(floor, known > 0 ? Math.min(known, COLD_QUIET_DUTY) : floor);
-                catchingUp = false;
-                // Down to it quickly; there, hold it while the LED warms up to its band.
-                wait = (int) duty > to ? COLD_STEP_MS : 0L;
-            } else if (err < -COLD_UNDER_C) {
-                // The reading is already near the target and the smoothed one has not caught up: hold
-                // still until it has, rather than hand over to rules that read it as far under.
-                catchingUp = false;
-                wait = 0L;
-            } else {
+            if (resyncMs == 0L) {
+                resyncMs = nowMs;
+            }
+            if (err >= -COLD_UNDER_C) {
                 warmStart = false;
+            } else if (nowMs - resyncMs >= COLD_LOOK_MS && celsius - targetC < -COLD_UNDER_C) {
+                warmStart = false;
+                if ((int) duty > Math.max(floor, COLD_START_DUTY)) {
+                    duty = clamp(Math.max(floor, COLD_START_DUTY));
+                    steppedMs = nowMs;
+                    event = "cold start, fan to " + (int) duty;
+                }
             }
         }
         int dir = err >= 0.0 ? 1 : -1;
         boolean guided = guided(nowMs);
-        if (guided && guideEstimated && (int) duty >= Math.max(floor, guideDuty)) {
-            // An estimate only gets the fan started. Once there, the temperature decides at once;
-            // a learned speed is held for the whole window, a guess is not.
-            guideUntilMs = 0L;
-            guideEstimated = false;
-            guided = false;
-        }
         if (!guided) {
             guideDuty = 0;
             guideUntilMs = 0L;
         } else {
-            catchingUp = false;
             int at = (int) duty;
             int g = Math.max(floor, guideDuty);
             if (at < g) {
@@ -856,7 +774,7 @@ public final class AutoHold {
                             + " (" + Sample.fmt1(per) + " C a point)";
                 }
             }
-        } else if (!guided && !catchingUp && !holdLearning && wait == 0L && (int) duty - 1 >= floor
+        } else if (!guided && !holdLearning && wait == 0L && (int) duty - 1 >= floor
                 && (int) duty - 1 > noProbeAtOrBelow) {
             boolean calm = nowMs - changedMs >= PROBE_CALM_MS
                     && (lastUpMs == 0L || nowMs - lastUpMs >= PROBE_AFTER_UP_MS)
@@ -965,10 +883,6 @@ public final class AutoHold {
             // Re-stamped every ten steady minutes even when unchanged, so a mode in use stays fresh.
             boolean changed = settledFor(driveOn, level) != (int) duty;
             setSettled(driveOn, level, (int) duty, nowMs);
-            if (lastKnown[driveOn ? 1 : 0][level] != (int) duty) {
-                lastKnown[driveOn ? 1 : 0][level] = (int) duty;
-                learnedDirty = true;
-            }
             learnGaps(driveOn, level, nowMs);
             if (changed) {
                 event = "settled " + levelName(level) + "@" + (int) duty;
