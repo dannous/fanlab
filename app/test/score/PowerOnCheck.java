@@ -23,7 +23,8 @@ import java.util.Random;
  *   no jump  never raise the fan above where it started unless the LED has reached its target
  *   steady   no more than two changes of direction in the first 45 min (five in a 32 C room with a
  *            fan limit under what that room needs)
- *   cool     the LED never more than 2 C over its target, or 3 C with a fan limit (where it lets go)
+ *   cool     the LED never more than 2.5 C over its target (2.5 C under the cut-out at 60), or 3 C
+ *            with a fan limit (where it lets go)
  *   settle   at 90 min, within two points above the slowest fan that holds (or the floor/limit)
  */
 public final class PowerOnCheck {
@@ -126,16 +127,16 @@ public final class PowerOnCheck {
 
         void run(int duty, int drive) {
             double tot = rise(duty, drive);
-            die += (tot * 0.25 - die) * (1.0 - Math.exp(-1.0 / 4.0));
-            fast += (tot * 0.50 - fast) * (1.0 - Math.exp(-1.0 / 230.0));
-            slow += (tot * 0.25 - slow) * (1.0 - Math.exp(-1.0 / 1500.0));
+            die += (tot * Scorecard.DIE_SHARE - die) * (1.0 - Math.exp(-1.0 / 4.0));
+            fast += (tot * Scorecard.FAST_SHARE - fast) * (1.0 - Math.exp(-1.0 / Scorecard.FAST_S));
+            slow += (tot * Scorecard.BODY_SHARE - slow) * (1.0 - Math.exp(-1.0 / Scorecard.BODY_S));
             ms += 1000L;
         }
 
         void off(long secs) {
             die = 0.0;
-            fast *= Math.exp(-secs / 230.0);
-            slow *= Math.exp(-secs / 1500.0);
+            fast *= Math.exp(-secs / Scorecard.FAST_S);
+            slow *= Math.exp(-secs / Scorecard.BODY_S);
             ms += secs * 1000L;
         }
     }
@@ -298,8 +299,9 @@ public final class PowerOnCheck {
         }
         // The fan limit dims the picture instead of raising the fan, so the LED may sit at the target
         // a little longer there; the hard line is 1 C over.
-        // Arriving from cold at a quiet fan can carry the LED a little past; a fan limit lets go at 3 C over.
-        double overAllowed = s.limit > 0 ? 3.0 + 0.2 : 2.0;
+        // Arriving from cold at a quiet fan carries the LED a little past (1.5 C on the projector,
+        // 16 Nov 2026), but never within 2.5 C of the 65 C cut-out; a fan limit lets go at 3 C over.
+        double overAllowed = s.limit > 0 ? 3.0 + 0.2 : 2.5;
         if (why == null && worst > overAllowed) {
             why = "cool (LED " + Sample1(worst) + " C over its target)";
         }

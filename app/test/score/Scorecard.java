@@ -30,6 +30,14 @@ public final class Scorecard {
     static final int NOTICED = 35, LOUD = 40;
 
     // ---- the plant ----
+    // Shares of the LED's rise above the room: its own surface (4 s), the fast pole, and the body.
+    // Fitted to a real cold power-on in Presentation (16 Nov 2026, 20:08, 50 min, 0.45 C rms):
+    // the body takes about 100 min, which is why the fan creeps up for the first hour.
+    static final double DIE_SHARE = Double.parseDouble(System.getProperty("plant.die", "0.10"));
+    static final double FAST_SHARE = Double.parseDouble(System.getProperty("plant.fastshare", "0.50"));
+    static final double BODY_SHARE = 1.0 - DIE_SHARE - FAST_SHARE;
+    static final double FAST_S = Double.parseDouble(System.getProperty("plant.fast", "300"));
+    static final double BODY_S = Double.parseDouble(System.getProperty("plant.body", "6000"));
     static final int[] RISE_DUTY = {30, 35, 40, 45, 50, 55, 60, 70, 83};
     static final double[] RISE_PRES = {33.76, 29.92, 26.91, 24.9, 23.7, 22.3, 21.5, 20.2, 19.4};
 
@@ -155,9 +163,9 @@ public final class Scorecard {
                 double c = room + die + fast + slow + rng.nextGaussian() * 0.05;
                 duty = ctl.step(c, lv, ms);
                 double tot = rise(duty, lv);
-                die += (tot * 0.25 - die) * (1.0 - Math.exp(-1.0 / 4.0));
-                fast += (tot * 0.50 - fast) * (1.0 - Math.exp(-1.0 / 230.0));
-                slow += (tot * 0.25 - slow) * (1.0 - Math.exp(-1.0 / 1500.0));
+                die += (tot * DIE_SHARE - die) * (1.0 - Math.exp(-1.0 / 4.0));
+                fast += (tot * FAST_SHARE - fast) * (1.0 - Math.exp(-1.0 / FAST_S));
+                slow += (tot * BODY_SHARE - slow) * (1.0 - Math.exp(-1.0 / BODY_S));
                 ms += 1000L;
                 if (scoring) {
                     score(c);
@@ -168,8 +176,8 @@ public final class Scorecard {
         /** Light engine off for a while; the projector hands the fan back at 55 % when it comes on. */
         void off(int secs) {
             die = 0.0;
-            fast *= Math.exp(-secs / 230.0);
-            slow *= Math.exp(-secs / 1500.0);
+            fast *= Math.exp(-secs / FAST_S);
+            slow *= Math.exp(-secs / BODY_S);
             ms += secs * 1000L;
             duty = 55;
             ctl.resync(55);
