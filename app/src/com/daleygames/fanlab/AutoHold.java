@@ -482,10 +482,11 @@ public final class AutoHold {
             return 5000L;
         }
         if (errC >= 0.5) {
-            return 15000L;
+            return 10000L;
         }
         if (errC >= 0.0) {
-            return 45000L;
+            // Over by a hair: a point every 20 s, so the LED is not left over its target for minutes.
+            return 20000L;
         }
         if (errC > -BAND_C) {
             return 0L;

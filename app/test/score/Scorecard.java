@@ -151,6 +151,54 @@ public final class Scorecard {
         int seconds, extra, overLoud, peak, reversals, lastDir, prev = -1;
         int overTarget, quietAt = -1, sinceScore;
         double peakOver = -99, fanSum;
+        final java.util.ArrayList<Integer> hist = new java.util.ArrayList<>();
+
+        /** Minutes until the fan stays within a point of where the stretch ends. */
+        double settleMin() {
+            if (hist.isEmpty()) {
+                return 0;
+            }
+            int fin = hist.get(hist.size() - 1), last = -1;
+            for (int i = 0; i < hist.size(); i++) {
+                if (Math.abs(hist.get(i) - fin) > 1) {
+                    last = i;
+                }
+            }
+            return (last + 1) / 60.0;
+        }
+
+        /** Up and down you would notice: 3 or more points one way, then 3 or more back, within five minutes. */
+        int swings() {
+            java.util.ArrayList<int[]> legs = new java.util.ArrayList<>();   // {dir, size, endSecond}
+            int dir = 0, size = 0;
+            for (int i = 1; i < hist.size(); i++) {
+                int dd = hist.get(i) - hist.get(i - 1);
+                if (dd == 0) {
+                    continue;
+                }
+                int nd = dd > 0 ? 1 : -1;
+                if (nd != dir && dir != 0) {
+                    legs.add(new int[] {dir, size, i - 1});
+                    size = 0;
+                }
+                dir = nd;
+                size += Math.abs(dd);
+                if (i == hist.size() - 1) {
+                    legs.add(new int[] {dir, size, i});
+                }
+            }
+            if (dir != 0 && (legs.isEmpty() || legs.get(legs.size() - 1)[2] != hist.size() - 1)) {
+                legs.add(new int[] {dir, size, hist.size() - 1});
+            }
+            int n = 0;
+            for (int i = 1; i < legs.size(); i++) {
+                int[] a = legs.get(i - 1), b = legs.get(i);
+                if (a[1] >= 3 && b[1] >= 3 && b[2] - a[2] <= 300) {
+                    n++;
+                }
+            }
+            return n;
+        }
 
         Run(Ctl ctl) {
             this.ctl = ctl;
@@ -198,6 +246,7 @@ public final class Scorecard {
         }
 
         void score(double c) {
+            hist.add(duty);
             seconds++;
             sinceScore++;
             fanSum += duty;
@@ -293,6 +342,8 @@ public final class Scorecard {
             r.reversals,
             Math.round(r.overTarget / 6.0) / 10.0,
             Math.round(Math.max(0, r.peakOver) * 10) / 10.0,
+            Math.round(r.settleMin() * 10) / 10.0,
+            r.swings(),
         };
     }
 
@@ -302,10 +353,10 @@ public final class Scorecard {
         System.out.println("SCORECARD  (lower is better; Normal ideal " + ideal(NORMAL, ROOM)
                 + " %, Presentation ideal " + ideal(PRES, ROOM) + " % in a " + (int) ROOM + " C room)");
         System.out.println();
-        String head = pad("", 24) + " extra  >40%  peak  quiet  revs  hot  worst";
-        String units = pad("", 24) + "  pt.min  min  fan    min        min  over C";
+        String head = pad("", 24) + " extra  >40%  peak  quiet  revs  hot  worst  settle swings";
+        String units = pad("", 24) + "  pt.min  min  fan    min        min  over C    min";
         int worse = 0;
-        double[][] totals = new double[makers.length][7];
+        double[][] totals = new double[makers.length][9];
         for (int k = 0; k < SITUATIONS.length; k++) {
             System.out.println(NAMES[k]);
             if (k == 0) {
@@ -319,7 +370,7 @@ public final class Scorecard {
                     base = s;
                 }
                 StringBuilder b = new StringBuilder("  " + pad(names[i], 22));
-                int[] w = {6, 6, 6, 7, 6, 5, 7};
+                int[] w = {6, 6, 6, 7, 6, 5, 7, 8, 7};
                 for (int c = 0; c < s.length; c++) {
                     b.append(num(s[c], w[c]));
                     totals[i][c] += s[c];
@@ -344,8 +395,8 @@ public final class Scorecard {
         System.out.println("TOTAL");
         for (int i = 0; i < makers.length; i++) {
             StringBuilder b = new StringBuilder("  " + pad(names[i], 22));
-            int[] w = {6, 6, 6, 7, 6, 5, 7};
-            for (int c = 0; c < 7; c++) {
+            int[] w = {6, 6, 6, 7, 6, 5, 7, 8, 7};
+            for (int c = 0; c < 9; c++) {
                 b.append(num(Math.round(totals[i][c] * 10) / 10.0, w[c]));
             }
             System.out.println(b);
