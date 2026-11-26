@@ -67,7 +67,7 @@ Leave it on, or Philips' controller takes the fan back at the next power-on.
 | **Tests** | White screen (full load), colour slides, a focus pattern, and an unattended test |
 | **Measure** | **Sweep**: a quick one (about half an hour) or a full one (83 down to 30 % fan, about two hours). It measures where the LED settles, then recommends settings for your room, **Quiet** (fan limit 35 %) or **Cool** (limit 40 %, targets 5 °C lower), and applies either if you choose. Also: hold one fan speed, and a room temperature for the log |
 | **Logs** | Write the CSV log, copy it to shared storage or a USB stick, delete the logs on the projector (it asks first), and raw diagnostics. A `READ-ME-fanlab-logs.txt` beside the logs explains every column and note, for you or an AI assistant |
-| **ADB over USB** | Untested on this projector |
+| **ADB over the network** | Starts adb with the USB socket left in host mode, for a PC reaching the projector through a USB-Ethernet adapter. Untested on this projector. You don't need it for adb over a cable, which does work: turn on USB debugging and connect the projector's USB socket to the PC with a USB A-to-A cable. While debugging is on, the socket won't read a USB stick |
 | **Restore stock controller** | Gives the fan back to Philips. Press this before uninstalling |
 
 ## Removing it

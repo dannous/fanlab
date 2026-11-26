@@ -96,7 +96,7 @@ public final class AdvancedPanel implements StepRow.Listener {
         if (Process.myUid() == Process.SYSTEM_UID) {
             takeoverRow = add(root, new StepRow(c, "Stock fan controller").button()
                     .tag("takeover", 0).hint("Stops Philips' own fan control.\n\nStays stopped after a restart until you restore it."));
-            add(root, new StepRow(c, "ADB over USB (untested)").button().tag("adb", 0).hint("Switches the USB port so a PC can connect with adb.\n\nNever verified on this projector.")).display(">");
+            add(root, new StepRow(c, "ADB over the network (untested)").button().tag("adb", 0).hint("Starts adb with the USB socket left in host mode, for a PC on a USB-Ethernet adapter. Never verified on this projector.\n\nadb over a cable works without this: turn on USB debugging and use a USB A-to-A cable.")).display(">");
         }
         add(root, new StepRow(c, "Restore stock controller (do this before uninstalling)").button()
                 .tag("restore", 0).hint("Gives the fan and the brightness back to Philips for good.\n\nDo this before uninstalling.")).display(">");        return root;
