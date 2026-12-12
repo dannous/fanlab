@@ -26,6 +26,8 @@ public final class CsvLogger {
         OutputStreamWriter writer;
         boolean broken;
         long bytes;
+        /** The file's header has been checked since this target was made; not read again for every row. */
+        boolean checked;
 
         Target(File f) {
             this.file = f;
@@ -79,10 +81,25 @@ public final class CsvLogger {
         return out;
     }
 
-    /** Set the destination directories. Existing targets keep their handles and offsets; safe to call repeatedly. */
+    /**
+     * Set the destination directories. Existing targets keep their handles and offsets; safe to
+     * call repeatedly. A place no longer in the list (a stick that has gone, or something in the
+     * port that turned out not to be a disk) is closed and dropped, so nothing more is written there.
+     */
     public synchronized void setDirs(List<File> dirs) {
         if (dirs == null) {
             return;
+        }
+        for (int j = targets.size() - 1; j >= 0; j--) {
+            boolean wanted = false;
+            for (int i = 0; i < dirs.size() && !wanted; i++) {
+                wanted = dirs.get(i) != null && new File(dirs.get(i), fileName).getAbsolutePath()
+                        .equals(targets.get(j).file.getAbsolutePath());
+            }
+            if (!wanted) {
+                closeQuietly(targets.get(j));
+                targets.remove(j);
+            }
         }
         for (int i = 0; i < dirs.size(); i++) {
             File dir = dirs.get(i);
@@ -161,7 +178,11 @@ public final class CsvLogger {
             if (parent != null && !parent.isDirectory()) {
                 parent.mkdirs();
             }
-            if (t.file.exists() && t.file.length() > 0 && !headerMatches(t.file)) {
+            if (t.checked && t.file.length() < t.bytes) {
+                // Not the file that was checked (another stick in the same place): look again.
+                t.checked = false;
+            }
+            if (!t.checked && t.file.exists() && t.file.length() > 0 && !headerMatches(t.file)) {
                 roll(t);
                 if (t.broken) {
                     return;
@@ -169,6 +190,7 @@ public final class CsvLogger {
             }
             boolean fresh = !t.file.exists() || t.file.length() == 0;
             t.writer = new OutputStreamWriter(new FileOutputStream(t.file, true), "UTF-8");
+            t.checked = true;
             if (fresh) {
                 t.writer.write(header);
                 t.writer.write('\n');
@@ -261,6 +283,39 @@ public final class CsvLogger {
         }
     }
 
+    private String[] removable = new String[0];
+
+    /**
+     * Say which places are on a volume that can be pulled out (a USB stick). A file there is opened
+     * for each row and closed again. Android stops any app that still has a file open on a volume
+     * being removed, and a file left open is what a disk check finds damaged afterwards: on
+     * 15 and 16 Nov 2026 the service was restarted 88 times around a stick going in and out, and
+     * on 12 Dec the stick's log had to be recovered from FOUND.000.
+     */
+    public synchronized void setRemovable(List<File> roots) {
+        String[] r = new String[roots == null ? 0 : roots.size()];
+        for (int i = 0; i < r.length; i++) {
+            String p = roots.get(i).getAbsolutePath();
+            r[i] = p.endsWith(File.separator) ? p : p + File.separator;
+        }
+        removable = r;
+        for (int i = 0; i < targets.size(); i++) {
+            if (onRemovable(targets.get(i).file)) {
+                closeQuietly(targets.get(i));
+            }
+        }
+    }
+
+    private boolean onRemovable(File f) {
+        String p = f.getAbsolutePath();
+        for (int i = 0; i < removable.length; i++) {
+            if (p.startsWith(removable[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Append one row to every working destination; returns how many destinations it reached. */
     public synchronized int append(String csvLine) {
         int ok = 0;
@@ -280,6 +335,10 @@ public final class CsvLogger {
                 t.bytes += csvLine.length() + 1;
                 if (t.bytes >= MAX_BYTES) {
                     roll(t);
+                }
+                if (onRemovable(t.file)) {
+                    // Nothing is left open on a stick between rows: see setRemovable.
+                    closeQuietly(t);
                 }
                 ok++;
             } catch (Throwable e) {

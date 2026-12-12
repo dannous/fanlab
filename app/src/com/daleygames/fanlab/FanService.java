@@ -1871,6 +1871,21 @@ public class FanService extends Service {
         }
     }
 
+    /**
+     * True only for a storage volume that is mounted for writing and has room on it. Anything else
+     * plugged into a USB port (a keyboard, a dongle, a service tool, a card reader with no card, a
+     * disk Android could not read or mounted read-only) is not written to, and not even tried.
+     */
+    static boolean usableDisk(File dir) {
+        try {
+            return dir != null
+                    && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(dir))
+                    && dir.getTotalSpace() > 0L;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     /** Every removable volume root, e.g. {@code /storage/1234-5678}. The backlog export needs the root itself, since its destination sits outside every logging sink. */
     private List<File> usbVolumeRoots() {
         List<File> roots = new ArrayList<File>();
@@ -1880,6 +1895,10 @@ public class FanService extends Service {
                 for (int i = 0; i < vols.length; i++) {
                     String n = vols[i].getName();
                     if ("emulated".equals(n) || "self".equals(n) || !vols[i].isDirectory()) {
+                        continue;
+                    }
+                    if (!usableDisk(vols[i])) {
+                        // Something in a USB port that is not a disk ready to write to.
                         continue;
                     }
                     roots.add(vols[i]);
@@ -1894,12 +1913,17 @@ public class FanService extends Service {
     /** Work out where the CSV should go: every app-external directory the platform offers, which on this device means internal shared storage and a mounted USB volume, and needs no permission at all. */
     private void rescanSinks() {
         List<File> dirs = new ArrayList<File>();
+        List<File> pullable = new ArrayList<File>();
         try {
             File[] ext = getExternalFilesDirs(null);
             if (ext != null) {
                 for (int i = 0; i < ext.length; i++) {
-                    if (ext[i] != null) {
+                    // The first is the projector's own storage; the rest are removable.
+                    if (ext[i] != null && (i == 0 || usableDisk(ext[i]))) {
                         dirs.add(new File(ext[i], "fanlab"));
+                        if (i > 0) {
+                            pullable.add(ext[i]);
+                        }
                     }
                 }
             }
@@ -1907,6 +1931,7 @@ public class FanService extends Service {
             Log.w(TAG, "getExternalFilesDirs", t);
         }
         List<File> roots = usbVolumeRoots();
+        pullable.addAll(roots);
         for (int i = 0; i < roots.size(); i++) {
             dirs.add(new File(roots.get(i),
                     "Android/data/" + getPackageName() + "/files/fanlab"));
@@ -1946,6 +1971,7 @@ public class FanService extends Service {
         }
         try {
             if (csv != null) {
+                csv.setRemovable(pullable);
                 csv.setDirs(dirs);
                 csvPaths = csv.activePaths().toArray(new String[0]);
                 csvBroken = csv.brokenPaths().toArray(new String[0]);
@@ -1955,6 +1981,7 @@ public class FanService extends Service {
         }
         try {
             if (trace != null) {
+                trace.setRemovable(pullable);
                 trace.setDirs(dirs);
             }
         } catch (Throwable t) {

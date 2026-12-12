@@ -116,6 +116,8 @@ public final class AutoHold {
      */
     static final long PROBE_AFTER_UP_MS = 600000L;
     private long lastUpMs;
+    /** When the brightness mode last changed; 0 if it has not since the app started. */
+    private long levelSinceMs;
 
     /** A probe is only tried if one point less is expected to land this far under the target, degrees C. */
     static final double PROBE_MARGIN_C = 0.05;
@@ -137,6 +139,37 @@ public final class AutoHold {
     static double pointWorthC(int d) {
         return d <= MEASURED_FLOOR + 1 ? 0.4 : 0.2;
     }
+
+    /**
+     * What a point does to the LED in the end, for pacing the steps: more than the figure above,
+     * which is deliberately low so that probes stay small. Probes on the projector measured 0.5 to
+     * 0.8 C a point between 31 and 38 % (Nov and Dec 2026).
+     */
+    private double effectC(int d) {
+        double rough = d <= MEASURED_FLOOR + 1 ? EFFECT_LOW_C : d <= 40 ? EFFECT_MID_C : EFFECT_HIGH_C;
+        return Double.isNaN(measuredWorthC) ? rough : Math.max(rough, Math.min(1.5, measuredWorthC));
+    }
+    static final double EFFECT_LOW_C = 0.8, EFFECT_MID_C = 0.6, EFFECT_HIGH_C = 0.35;
+
+    /**
+     * What the steps already taken have still to do to the reading, degrees C; positive is cooling
+     * on its way. A fan point changes the LED over minutes, not seconds: on 12 Dec 2026 a switch to
+     * Presentation took the fan from 25 to its limit of 43 in under three minutes, a point every 5
+     * to 10 s, before the first of those points had shown, and it then came back to 38. Each step
+     * adds what a point is worth; it fades as the effect arrives. A step is only taken for the part
+     * of the error the earlier steps will not already deal with.
+     */
+    private double pendC;
+    /** The same for the steps down: warming on its way, positive. Kept apart, so that neither hides the other. */
+    private double pendDownC;
+    /** How fast that fades, seconds: most of a point's quick effect is in within two minutes. */
+    static final double PEND_S = 110.0;
+    /** Steps down count half: coming down too slowly is only noise, and the probes own the last points. */
+    static final double PEND_DOWN = 0.5;
+    /** This far over the target, degrees C, nothing is held back. */
+    static final double PEND_FREE_C = 2.5;
+    /** While still warming, the error is taken as where the reading will be this many seconds on. */
+    static final double UP_LOOK_S = 180.0;
 
     /** The worth to plan with: what the last probe in this mode measured, if any (never below the rough figure's half), else the rough figure. */
     private double worthFor(int d) {
@@ -210,6 +243,13 @@ public final class AutoHold {
     private int pendingLevel = -1;
     private long pendingSinceMs;
     private int guideDuty;
+    /** The guide is an estimate, not a speed this mode settled at lately: it gives way sooner. */
+    private boolean guideSoft;
+    static final double GUIDE_SOFT_OVER_C = 1.5;
+    /** Arrival: how far ahead the warming is projected, s; how close under the target it must come; how near it must be. */
+    static final double ARRIVE_LOOK_S = 150.0;
+    static final double ARRIVE_UNDER_C = 0.5;
+    static final double ARRIVE_WITHIN_C = 3.0;
     private long guideUntilMs;
     private long changedMs;
     private String event;
@@ -220,6 +260,7 @@ public final class AutoHold {
     private double slowC = Double.NaN;
 
     private long lastMs;
+    private long lastPendMs;
     private long steppedMs;
 
     public static double targetFor(boolean driveOn) {
@@ -240,6 +281,9 @@ public final class AutoHold {
         slowC = Double.NaN;
         lastMs = 0L;
         steppedMs = 0L;
+        pendC = 0.0;
+        pendDownC = 0.0;
+        lastPendMs = 0L;
         // What each mode settled at is kept: it is a fact about the projector, not about this run.
         level = -1;
         pendingLevel = -1;
@@ -371,6 +415,30 @@ public final class AutoHold {
         if (any) {
             learnedDirty = true;
         }
+    }
+
+    /**
+     * Keep the kept figures near today's speeds: every mode moves by the same amount (so no gap
+     * changes), a quarter of the way to where {@code lv} has just settled. The gaps are what is
+     * relied on; the figures themselves are only used when nothing better is known.
+     */
+    private void anchor(boolean driveOn, int lv, int d) {
+        double[] r = rel[driveOn ? 1 : 0];
+        if (Double.isNaN(r[lv])) {
+            r[lv] = d;
+            learnedDirty = true;
+            return;
+        }
+        double move = (d - r[lv]) * GAP_LEARN;
+        if (Math.abs(move) < 0.05) {
+            return;
+        }
+        for (int o = 1; o <= 4; o++) {
+            if (!Double.isNaN(r[o])) {
+                r[o] += move;
+            }
+        }
+        learnedDirty = true;
     }
 
     /** The learned gap, in points, by which {@code a} needs more fan than {@code b}; NaN if not known. */
@@ -538,6 +606,11 @@ public final class AutoHold {
                 measuredWorthC = worthBy[driveOn ? 1 : 0][level];
             } else if (rgblevel != level && nowMs - pendingSinceMs >= FLICK_MS) {
                 int from = level;
+                // Steady in the mode being left: its speed is then what that mode needs today.
+                // A probe only starts from steady, so the speed it started from counts too.
+                int fromDuty = probeAtMs != 0L ? probeFrom : upToDuty > 0 ? upToDuty : (int) duty;
+                boolean fromSteady = (probeAtMs != 0L || upToDuty > 0 || nowMs - changedMs >= PROBE_CALM_MS)
+                        && !guided(nowMs) && !holdLearning;
                 level = rgblevel;
                 // A lower target must not make a warm LED look hot: see SWITCH_GRACE_MS.
                 graceTargetC = Double.isNaN(lastTargetC) ? setTargetC : Math.max(lastTargetC, setTargetC);
@@ -548,6 +621,7 @@ public final class AutoHold {
                 // over from the old one: on 14 Nov 2026 it logged "settled Normal@42" the moment
                 // Presentation's 42 was switched to Normal.
                 changedMs = nowMs;
+                levelSinceMs = nowMs;
                 probeAtMs = 0L;
                 noProbeAtOrBelow = 0;
                 lowSinceMs = 0L;
@@ -562,6 +636,7 @@ public final class AutoHold {
                 // whatever the room is doing, so it works on a day this mode has not run yet.
                 guideDuty = freshFor(driveOn, level, nowMs);
                 String how = "";
+                boolean soft = false;
                 if (guideDuty == 0) {
                     int fromFresh = freshFor(driveOn, from, nowMs);
                     double a = rel[driveOn ? 1 : 0][level], b = rel[driveOn ? 1 : 0][from];
@@ -569,8 +644,23 @@ public final class AutoHold {
                         int gap = (int) Math.round(a - b);
                         guideDuty = Math.max(MIN_DUTY, Math.min(MAX_DUTY, fromFresh + gap));
                         how = " (" + levelName(from) + " " + fromFresh + (gap >= 0 ? " +" : " ") + gap + ")";
+                    } else if (!Double.isNaN(a) && !Double.isNaN(b) && fromSteady) {
+                        // Nothing settled recently (the app has only just started, or the mode
+                        // was not held ten minutes), but the fan has been steady where it is: that
+                        // speed plus the learned gap. On 12 Dec 2026 every switch after a restart
+                        // went unguided, and the two up to Presentation ran to the fan limit.
+                        int gap = (int) Math.round(a - b);
+                        guideDuty = Math.max(ABS_MIN_DUTY, Math.min(MAX_DUTY, fromDuty + gap));
+                        how = " (" + levelName(from) + " at " + fromDuty + (gap >= 0 ? " +" : " ") + gap + ")";
+                        soft = true;
+                    } else if (!Double.isNaN(a)) {
+                        // Not even that: the speed this mode last needed, from whenever that was.
+                        guideDuty = Math.max(ABS_MIN_DUTY, Math.min(MAX_DUTY, (int) Math.round(a)));
+                        how = " (as last learned)";
+                        soft = true;
                     }
                 }
+                guideSoft = soft;
                 guideUntilMs = guideDuty > 0 ? nowMs + GUIDE_MS : 0L;
                 event = "guide " + levelName(from) + "->" + levelName(level)
                         + (guideDuty > 0 ? " to " + guideDuty + how
@@ -615,13 +705,28 @@ public final class AutoHold {
         if (err < 0.0 && duty <= MEASURED_FLOOR) {
             err = Math.min(0.0 - 1e-9, err + LOW_BAND_EXTRA_C);
         }
-        long wait = intervalFor(err);
-        if (err >= 0.0 && err < OVER_C) {
+        // The two averages lag a ramp by different amounts, and that difference is the slope.
+        double slope = (smoothC - slowC) / (SLOW_S - SMOOTH_S);
+        if (lastPendMs != 0L) {
+            double fade = Math.exp(-Math.max(0.0, Math.min(5.0, (nowMs - lastPendMs) / 1000.0)) / PEND_S);
+            pendC *= fade;
+            pendDownC *= fade;
+        }
+        lastPendMs = nowMs;
+        // The error left once the steps already taken have had their effect (never past zero, and
+        // never when far over: there the fan goes up as fast as it always did).
+        double errLeft = err;
+        if (err >= 0.0 && err < PEND_FREE_C && pendC > 0.0) {
+            // Still climbing: count where it will be shortly, so the steps keep up with a warm-up.
+            errLeft = Math.max(0.0, Math.min(err, err + Math.max(0.0, slope) * UP_LOOK_S - pendC));
+        } else if (err < 0.0 && pendDownC > 0.0) {
+            errLeft = Math.min(0.0 - 1e-9, err + pendDownC);
+        }
+        long wait = intervalFor(errLeft);
+        if (err >= 0.0 && errLeft < OVER_C) {
             // Right at the target is where it is meant to sit: noise there is not a reason to move.
             wait = 0L;
         }
-        // The two averages lag a ramp by different amounts, and that difference is the slope.
-        double slope = (smoothC - slowC) / (SLOW_S - SMOOTH_S);
         // Step only when the error and the trend agree. Over the target but already cooling: the
         // last raise is still arriving, so wait (unless it is far over). Under the band but already
         // warming: the last cut is still arriving, so wait.
@@ -645,9 +750,18 @@ public final class AutoHold {
             // After a switch, come down on where the reading is heading, not where it is: quick,
             // without running past the target. It has its own look-ahead, so the trend rule above
             // does not hold it. The chance stays open until the LED has come under.
-            double ahead = smoothC + Math.max(0.0, slope) * LOOKAHEAD_S - targetC;
+            double ahead = smoothC + Math.max(0.0, slope) * LOOKAHEAD_S - targetC + pendDownC;
             if (err < 0.0 && ahead < -BAND_C && duty > floor) {
                 wait = ahead < -6.0 ? 3000L : ahead < -3.0 ? 6000L : 12000L;
+            }
+        }
+        if (quickDown && wait == 0L && err < -BAND_C && validLevel(level) && guideUntilMs == 0L) {
+            // Held because the LED is still warming, but above the speed this mode last needed:
+            // down to that, gently. On 12 Dec 2026 (17:16) a restart with the LED at 53 C left
+            // the fan at 41 to 43 % for nine minutes, the LED 3 C under its target throughout.
+            double known = rel[driveOn ? 1 : 0][level];
+            if (!Double.isNaN(known) && (int) duty > Math.max(floor, (int) Math.round(known))) {
+                wait = GUIDE_DOWN_MS;
             }
         }
         // Power-on: clearly cold, by the reading and its average alike, a few seconds in? Then
@@ -669,18 +783,33 @@ public final class AutoHold {
         }
         int dir = err >= 0.0 ? 1 : -1;
         boolean guided = guided(nowMs);
+        // Warming up to the target and already about where this mode last settled: no lower
+        // while the LED is still on its way up. After a quick restart the fan was walked down
+        // past the speed it had held a minute before, and had to come back.
+        if (!guided && validLevel(level) && err < 0.0 && err > -ARRIVE_WITHIN_C && slope > TREND_C_PER_S
+                && smoothC + slope * ARRIVE_LOOK_S >= targetC - ARRIVE_UNDER_C && upToDuty == 0 && probeAtMs == 0L) {
+            double known = rel[driveOn ? 1 : 0][level];
+            if (!Double.isNaN(known) && (int) duty <= (int) Math.round(known)) {
+                wait = 0L;
+            }
+        }
         if (!guided) {
             guideDuty = 0;
             guideUntilMs = 0L;
         } else {
+            double gOver = guideSoft ? GUIDE_SOFT_OVER_C : GUIDE_OVER_C;
             int at = (int) duty;
             int g = Math.max(floor, guideDuty);
             if (at < g) {
                 // Up to the learned speed, whatever the trend: the heat it was learned against is on its way.
                 dir = 1;
-                wait = err >= GUIDE_OVER_C ? Math.min(intervalFor(err), GUIDE_UP_MS) : GUIDE_UP_MS;
+                wait = err >= gOver ? Math.min(intervalFor(err), GUIDE_UP_MS) : GUIDE_UP_MS;
+                if (guideSoft && err < -ARRIVE_WITHIN_C) {
+                    // An estimate, and the LED is still far under (a switch during warm-up): wait for it.
+                    wait = 0L;
+                }
             } else if (at > g) {
-                if (err >= GUIDE_OVER_C) {
+                if (err >= gOver) {
                     // Far over even here: the ordinary rule, upward.
                     dir = 1;
                 } else if (err < 0.0) {
@@ -690,7 +819,7 @@ public final class AutoHold {
                 } else {
                     wait = 0L;
                 }
-            } else if (!(err >= GUIDE_OVER_C || (err <= -4.0 && slope <= TREND_C_PER_S))) {
+            } else if (!(err >= gOver || (err <= -4.0 && slope <= TREND_C_PER_S))) {
                 // At the learned speed: stay, unless far over, or far under and not warming.
                 wait = 0L;
             }
@@ -847,8 +976,17 @@ public final class AutoHold {
             if (duty != before) {
                 changedMs = nowMs;
                 if (dir > 0) {
+                    pendC += effectC((int) before);
+                } else {
+                    pendDownC += effectC((int) duty) * PEND_DOWN;
+                }
+                if (dir > 0) {
                     lastUpMs = nowMs;
-                    if (!guided && (int) before > noProbeAtOrBelow) {
+                    // Not in the minutes after a change of mode: steps up then are the switch
+                    // settling, and say nothing about what the mode needs once it has. They left
+                    // Presentation, Night and Super Eco unprobed for weeks with 1.4 to 2 C in hand.
+                    if (!guided && (int) before > noProbeAtOrBelow
+                            && (levelSinceMs == 0L || nowMs - levelSinceMs >= PROBE_AFTER_UP_MS)) {
                         // Having to come up from a speed shows that speed is too low here: do not
                         // probe it again until the room has cooled. Without this, a probe accepted
                         // a touch optimistically was tried again hours later and failed.
@@ -885,6 +1023,7 @@ public final class AutoHold {
             boolean changed = settledFor(driveOn, level) != (int) duty;
             setSettled(driveOn, level, (int) duty, nowMs);
             learnGaps(driveOn, level, nowMs);
+            anchor(driveOn, level, (int) duty);
             if (changed) {
                 event = "settled " + levelName(level) + "@" + (int) duty;
             }

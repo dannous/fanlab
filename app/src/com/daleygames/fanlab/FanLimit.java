@@ -25,6 +25,9 @@ public final class FanLimit {
     /** Over by this much with nothing left to dim, the limit is lifted too. */
     static final double LIFT_SPENT_OVER_C = 1.0;
 
+    /** Under this much over the target, degrees C, a falling LED is left to the fan: no dimming. */
+    static final double FALLING_OVER_C = 1.0;
+
     /** Lifted, the limit comes back once the LED is this close over the target or under it. */
     static final double RELEASE_OVER_C = 1.0;
 
@@ -158,6 +161,11 @@ public final class FanLimit {
 
         boolean atLimit = fanDuty >= limit;
         long every = coolingFine ? 0L : dimEveryMs(over);
+        if (slope < -AutoHold.TREND_C_PER_S && over < FALLING_OVER_C) {
+            // A little over but already coming down: the fan has it. On 12 Dec 2026 the picture
+            // was dimmed twice (13:33, 16:23) with the LED past its peak and falling.
+            every = 0L;
+        }
         if (atLimit && nowMs >= graceUntilMs && trim < maxTrim && every > 0L && nowMs - changedMs >= every) {
             trim++;
             changedMs = nowMs;

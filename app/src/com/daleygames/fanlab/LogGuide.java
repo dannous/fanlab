@@ -76,6 +76,9 @@ public final class LogGuide {
         s.append("  LEDDRIVE TRIP ...                LED passed the 65 C cut-out; brighter picture switched off\n");
         s.append("  auto guide X->Y to N (...)       brightness mode changed; fan is ramping to N, the speed\n");
         s.append("                                   learned for Y, or X's speed plus a learned gap\n");
+        s.append("  auto guide X->Y to N (X at A +G)  nothing settled in this run (the app had just started):\n");
+        s.append("                                   X's steady speed A plus the learned gap G; gives way 1.5 C over\n");
+        s.append("  auto guide X->Y to N (as last learned)   the speed Y last needed, from an earlier day\n");
         s.append("  auto guide X->Y (nothing learned yet)   mode changed, no learned speed to ramp to\n");
         s.append("  auto cold start, fan to N        power-on with the LED cold: fan dropped straight to N (35 %)\n");
         s.append("  auto settled Mode@N              fan unchanged 10 min in that mode: N is learned for it\n");

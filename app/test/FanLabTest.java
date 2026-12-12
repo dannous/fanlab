@@ -115,6 +115,7 @@ public final class FanLabTest {
         testSweepSummaryAndGuide();
         testSmartTargetsAndFloor();
         testAutoGuide();
+        testSmoothing();
         testAutoStep();
         testOffDuration();
         testExclusiveControl();
@@ -4620,6 +4621,158 @@ public final class FanLabTest {
         g2.forgetLearned();
         check(Double.isNaN(g2.gap(true, 3, 2)), "SMART: new brightness levels forget the gaps too");
     }
+    /** 1.9.8: steps paced by what earlier steps have still to do, a guide straight after a restart, no dimming on the way down, nothing held open on a stick. */
+    private static void testSmoothing() throws Exception {
+        section("smoothing: steps wait for the ones before, guides survive a restart, sticks are left closed");
+        final double T = 60.0;
+
+        // A point of fan takes minutes to show. One degree over and not moving: no longer a point every 10 s.
+        AutoHold a = new AutoHold();
+        a.setDrive(true);
+        a.resync(30);
+        long ms = 1000L;
+        int d = 30;
+        for (int i = 0; i < 60; i++, ms += 1000L) {
+            d = a.step(T + 1.0, T, 20, 3, ms);
+        }
+        check(d >= 31 && d <= 33, "1 C over and steady: one to three points in the first minute, not six (" + (d - 30) + ")");
+        for (int i = 0; i < 540; i++, ms += 1000L) {
+            d = a.step(T + 1.0, T, 20, 3, ms);
+        }
+        check(d >= 36, "and it keeps coming up while the LED stays over (" + d + " after 10 min)");
+
+        AutoHold hot = new AutoHold();
+        hot.setDrive(true);
+        hot.resync(30);
+        ms = 1000L;
+        for (int i = 0; i < 30; i++, ms += 1000L) {
+            d = hot.step(T + 3.5, T, 20, 3, ms);
+        }
+        check(d >= 42, "3.5 C over: nothing is held back, a point every 2 s (" + d + " after 30 s)");
+
+        // Straight after a restart nothing has settled in this run; the kept figures still guide.
+        String kept = "s1,x,x,x,x,x,x,x,x,29.0,x,35.0,x,37.0,x,20.0,x";
+        AutoHold g = new AutoHold();
+        g.setDrive(true);
+        check(g.importLearned(kept), "the kept figures are read back");
+        g.resync(29);
+        ms = 1000L;
+        for (int i = 0; i < 300; i++, ms += 1000L) {
+            g.step(52.5, 53.0, 20, 1, ms);
+            g.takeEvent();
+        }
+        String ev = null;
+        for (int i = 0; i < 240; i++, ms += 1000L) {
+            d = g.step(59.0, T, 20, 3, ms);
+            String e = g.takeEvent();
+            if (e != null && e.startsWith("guide")) {
+                ev = e;
+            }
+        }
+        check(ev != null && ev.contains("to 37") && ev.contains("Night at 29 +8"),
+                "five steady minutes in Night after a restart, then Presentation: guided to 29 + 8 (" + ev + ")");
+        eq(d, 37, "and the fan goes there and stops");
+
+        AutoHold q = new AutoHold();
+        q.setDrive(true);
+        q.importLearned(kept);
+        q.resync(45);
+        ms = 1000L;
+        for (int i = 0; i < 30; i++, ms += 1000L) {
+            q.step(52.5, 53.0, 20, 1, ms);
+            q.takeEvent();
+        }
+        ev = null;
+        for (int i = 0; i < 20; i++, ms += 1000L) {
+            q.step(59.0, T, 20, 3, ms);
+            String e = q.takeEvent();
+            if (e != null && e.startsWith("guide")) {
+                ev = e;
+            }
+        }
+        check(ev != null && ev.contains("to 37") && ev.contains("as last learned"),
+                "switched before the fan was steady: the speed the mode last needed (" + ev + ")");
+
+        AutoHold none = new AutoHold();
+        none.setDrive(true);
+        none.resync(30);
+        ms = 1000L;
+        ev = null;
+        for (int i = 0; i < 300; i++, ms += 1000L) {
+            none.step(52.5, 53.0, 20, 1, ms);
+            none.takeEvent();
+        }
+        for (int i = 0; i < 20; i++, ms += 1000L) {
+            none.step(59.0, T, 20, 3, ms);
+            String e = none.takeEvent();
+            if (e != null && e.startsWith("guide")) {
+                ev = e;
+            }
+        }
+        check(ev != null && ev.contains("nothing learned yet"), "nothing kept at all: still no guide (" + ev + ")");
+
+        // A restart with the LED warm: handed 55 %, down to the limit, and then on down to the
+        // speed the mode last needed, not parked at the limit while the LED finishes warming.
+        AutoHold w = new AutoHold();
+        w.setDrive(true);
+        w.importLearned(kept);
+        w.resync(55);
+        ms = 1000L;
+        for (int i = 0; i < 180; i++, ms += 1000L) {
+            w.setCeiling(43, false);
+            d = w.step(57.0 + i * (0.2 / 60.0), T, 20, 3, ms);
+        }
+        eq(d, 37, "restarted warm at 55 %, LED 3 C under and still warming: at the last known 37 within 3 min");
+
+        // At the limit, a little over, already falling: the picture is not dimmed.
+        FanLimit f = new FanLimit();
+        ms = 0L;
+        for (; ms < 200000L; ms += 1000L) {
+            f.step(43, 43, 60.9 - 0.004 * (ms / 1000.0), T, 3, 19, ms);
+        }
+        eq(f.trim(), 0, "at the limit, under 1 C over and falling: no dimming");
+        for (; ms < 290000L; ms += 1000L) {
+            f.step(43, 43, 60.6, T, 3, 19, ms);
+        }
+        check(f.trim() >= 1, "the same reading once it has stopped falling: dims (" + f.trim() + ")");
+        FanLimit r = new FanLimit();
+        ms = 0L;
+        for (; ms < 200000L; ms += 1000L) {
+            r.step(43, 43, 62.4 - 0.004 * (ms / 1000.0), T, 3, 19, ms);
+        }
+        check(r.trim() >= 1, "falling but still more than 1 C over: dims as before (" + r.trim() + ")");
+
+        // A stick: each row is written and the file closed; a place that has gone is dropped.
+        File tmp = File.createTempFile("fanlab-stick", "");
+        tmp.delete();
+        File inside = new File(tmp, "inside"), stick = new File(tmp, "stick/fanlab");
+        List<File> both = new ArrayList<File>();
+        both.add(inside);
+        both.add(stick);
+        List<File> pull = new ArrayList<File>();
+        pull.add(new File(tmp, "stick"));
+        CsvLogger log = new CsvLogger("fanlab.csv");
+        log.setRemovable(pull);
+        log.setDirs(both);
+        eq(log.append("1,row"), 2, "a row reaches the projector and the stick");
+        eq(log.append("2,row"), 2, "and the next one");
+        File onStick = new File(stick, "fanlab.csv");
+        String text = new String(java.nio.file.Files.readAllBytes(onStick.toPath()), "UTF-8");
+        check(text.contains("1,row") && text.contains("2,row") && text.indexOf("epoch_ms") == text.lastIndexOf("epoch_ms"),
+                "both rows are on the stick under one header");
+        File moved = new File(stick, "moved.csv");
+        check(onStick.renameTo(moved), "the stick's file is not held open between rows (it can be renamed)");
+        moved.renameTo(onStick);
+        eq(log.append("3,row"), 2, "and logging carries on");
+        List<File> only = new ArrayList<File>();
+        only.add(inside);
+        log.setDirs(only);
+        long before = onStick.length();
+        eq(log.append("4,row"), 1, "the stick gone from the list: rows go to the projector only");
+        eq((int) onStick.length(), (int) before, "and nothing more is written where it was");
+        log.close();
+    }
+
     private static void testAutoStep() {
         section("auto step: its own curve, a 25 floor, and a trim that only adds");
         CurveConfig c = AutoStep.curve();
