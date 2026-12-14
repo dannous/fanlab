@@ -237,11 +237,15 @@ public class FanService extends Service {
         }
     };
 
-    /** A volume was mounted. Posted to the loop thread, which is the one writer of the sink list; the 30 s timer covers the same ground and {@link #rescanSinks} is idempotent. */
+    /** A volume was mounted, or something was plugged into USB (which only gets a note). A mount is posted to the loop thread, which is the one writer of the sink list; the 30 s timer covers the same ground and {@link #rescanSinks} is idempotent. */
     private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             try {
+                if ("android.hardware.usb.action.USB_DEVICE_ATTACHED".equals(intent.getAction())) {
+                    note(usbNote(intent));
+                    return;
+                }
                 note("media_mounted");
                 runOnLoop(new Runnable() {
                     @Override
@@ -313,6 +317,12 @@ public class FanService extends Service {
             registerReceiver(mediaReceiver, m);
         } catch (Throwable t) {
             Log.w(TAG, "registerReceiver media", t);
+        }
+        try {
+            // No data scheme on this one, so it needs a filter of its own.
+            registerReceiver(mediaReceiver, new IntentFilter("android.hardware.usb.action.USB_DEVICE_ATTACHED"));
+        } catch (Throwable t) {
+            Log.w(TAG, "registerReceiver usb", t);
         }
         try {
             houseThread = new HandlerThread("fanlab-house",
@@ -1884,6 +1894,41 @@ public class FanService extends Service {
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    /**
+     * The note for something plugged into a USB port. A disk gets {@code usb_attached:disk} and
+     * its {@code media_mounted} follows; anything else (a microphone, a keyboard, a service tool)
+     * gets {@code usb_attached:not_a_disk:NAME}, so the log shows it was seen and left alone.
+     */
+    private static String usbNote(Intent intent) {
+        try {
+            android.hardware.usb.UsbDevice d = intent.getParcelableExtra("device");
+            if (d == null) {
+                return "usb_attached:unknown";
+            }
+            boolean disk = d.getDeviceClass() == 8;
+            for (int i = 0; i < d.getInterfaceCount() && !disk; i++) {
+                disk = d.getInterface(i).getInterfaceClass() == 8;      // 8: mass storage
+            }
+            return disk ? "usb_attached:disk" : "usb_attached:not_a_disk:" + usbName(d.getProductName());
+        } catch (Throwable t) {
+            return "usb_attached:unknown";
+        }
+    }
+
+    /** A product name made safe for one CSV cell: letters, digits, dot, dash and underscore, 32 at most. */
+    static String usbName(String name) {
+        if (name == null || name.trim().length() == 0) {
+            return "unnamed";
+        }
+        StringBuilder b = new StringBuilder();
+        String n = name.trim();
+        for (int i = 0; i < n.length() && b.length() < 32; i++) {
+            char c = n.charAt(i);
+            b.append((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' ? c : '_');
+        }
+        return b.toString();
     }
 
     /** Every removable volume root, e.g. {@code /storage/1234-5678}. The backlog export needs the root itself, since its destination sits outside every logging sink. */

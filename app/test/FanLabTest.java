@@ -4724,6 +4724,34 @@ public final class FanLabTest {
         }
         eq(d, 37, "restarted warm at 55 %, LED 3 C under and still warming: at the last known 37 within 3 min");
 
+        // From cold with the mode's speed known: the fan stops a few points under it and waits
+        // for the LED, instead of going on down to the floor and climbing all the way back.
+        AutoHold c = new AutoHold();
+        c.setDrive(true);
+        c.importLearned(kept);
+        c.resync(55);
+        ms = 1000L;
+        int low = 55;
+        for (int i = 0; i < 300; i++, ms += 1000L) {
+            d = c.step(Math.min(59.0, 32.0 + i * 0.09), T, 20, 3, ms);
+            low = i > 10 ? Math.min(low, d) : low;
+        }
+        eq(low, 32, "cold start, Presentation known at 37: down to 32 and no lower while the LED warms");
+        // Not warming any more and still well under (a cooler room than it learned in): on down.
+        for (int i = 0; i < 600; i++, ms += 1000L) {
+            d = c.step(56.0, T, 20, 3, ms);
+        }
+        check(d < 32, "the LED stops short of its target: the fan goes on down (" + d + ")");
+        // Nothing known for the mode: as before, down to the floor.
+        AutoHold c0 = new AutoHold();
+        c0.setDrive(true);
+        c0.resync(55);
+        ms = 1000L;
+        for (int i = 0; i < 240; i++, ms += 1000L) {
+            d = c0.step(Math.min(59.0, 32.0 + i * 0.09), T, 20, 3, ms);
+        }
+        eq(d, 20, "cold start with nothing learned: still down to the floor");
+
         // At the limit, a little over, already falling: the picture is not dimmed.
         FanLimit f = new FanLimit();
         ms = 0L;

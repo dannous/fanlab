@@ -103,6 +103,9 @@ public final class LogGuide {
         s.append("  FAILSAFE / badtemp xN            unreadable temperature; fan forced to 83 %\n");
         s.append("  WRITE FAILED                     the fan could not be written\n");
         s.append("  media_mounted, export->Nf/Mr     USB stick inserted; N files / M rows copied to it\n");
+        s.append("  usb_attached:disk                a USB disk was plugged in; media_mounted follows once it is readable\n");
+        s.append("  usb_attached:not_a_disk:NAME     something else was plugged into USB (a microphone, a keyboard, a\n");
+        s.append("                                   tool); FanLab saw it and wrote nothing to it\n");
         s.append("  logs on the projector wiped      the owner deleted the logs stored on the projector\n");
         s.append("  applied sweep advice QUIET|COOL  the owner applied settings recommended by a sweep; the next\n");
         s.append("                                   'brightness set ...' note shows what they were\n");

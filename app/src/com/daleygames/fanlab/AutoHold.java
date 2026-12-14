@@ -273,6 +273,7 @@ public final class AutoHold {
         steppedMs = 0L;
         warmStart = true;
         resyncMs = 0L;
+        coldRise = false;
     }
 
     public void reset() {
@@ -356,6 +357,14 @@ public final class AutoHold {
      */
     private boolean warmStart;
     private long resyncMs;
+    /**
+     * From a cold start until the LED arrives: the fan stops this many points under the speed the
+     * mode last settled at (never above {@link #COLD_START_DUTY}) and waits there. On 14 Dec 2026
+     * it went on down to the 20 % floor while the LED was cold, the LED arrived at 3 C a minute
+     * with 17 points to find, and ran to 61.9 C: 9 minutes over a 60 C target.
+     */
+    static final int COLD_HOLD_UNDER = 5;
+    private boolean coldRise;
 
     /** Far under the target, degrees C: a cold start, where a warming LED is no reason to keep the fan up. */
     static final double COLD_UNDER_C = 6.0;
@@ -774,10 +783,22 @@ public final class AutoHold {
                 warmStart = false;
             } else if (nowMs - resyncMs >= COLD_LOOK_MS && celsius - targetC < -COLD_UNDER_C) {
                 warmStart = false;
+                coldRise = true;
                 if ((int) duty > Math.max(floor, COLD_START_DUTY)) {
                     duty = clamp(Math.max(floor, COLD_START_DUTY));
                     steppedMs = nowMs;
                     event = "cold start, fan to " + (int) duty;
+                }
+            }
+        }
+        if (coldRise) {
+            if (err >= -ARRIVE_UNDER_C || nowMs - resyncMs >= QUICK_DOWN_MS) {
+                coldRise = false;
+            } else if (validLevel(level) && slope > TREND_C_PER_S) {
+                double known = rel[driveOn ? 1 : 0][level];
+                if (!Double.isNaN(known)
+                        && (int) duty <= Math.min(COLD_START_DUTY, (int) Math.round(known) - COLD_HOLD_UNDER)) {
+                    wait = 0L;
                 }
             }
         }
